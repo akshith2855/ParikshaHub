@@ -1,0 +1,290 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: pariksha
+      POSTGRES_PASSWORD: pariksha_local_pass
+      POSTGRES_DB: parikshahub
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pariksha -d parikshahub"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: parikshaadmin
+      MINIO_ROOT_PASSWORD: parikshaadminsecret
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  db-init:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://pariksha:pariksha_local_pass@postgres:5432/parikshahub?schema=public
+    command: sh -c "psql $DATABASE_URL -c 'CREATE SCHEMA IF NOT EXISTS identity; CREATE SCHEMA IF NOT EXISTS payments; CREATE SCHEMA IF NOT EXISTS exam_ops; CREATE SCHEMA IF NOT EXISTS assessment; CREATE SCHEMA IF NOT EXISTS results; CREATE SCHEMA IF NOT EXISTS notifications; CREATE SCHEMA IF NOT EXISTS infra;' || true && npm run db:push && npm run db:seed"
+
+  sim-payment-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        ENTRYPOINT_SCRIPT: simulators/payment-gateway/src/index.ts
+    environment:
+      PAYMENT_GATEWAY_SIM_PORT: 4101
+      WEBHOOK_HMAC_SECRET: parikshahub-local-dept-webhook-hmac-secret-2026
+    ports:
+      - "4101:4101"
+
+  sim-scanning-hub:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        ENTRYPOINT_SCRIPT: simulators/scanning-hub/src/index.ts
+    environment:
+      SCANNING_HUB_SIM_PORT: 4102
+    ports:
+      - "4102:4102"
+
+  sim-sms-whatsapp:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        ENTRYPOINT_SCRIPT: simulators/sms-whatsapp/src/index.ts
+    environment:
+      SMS_WHATSAPP_SIM_PORT: 4103
+    ports:
+      - "4103:4103"
+
+  sim-department-endpoint:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        ENTRYPOINT_SCRIPT: simulators/department-endpoint/src/index.ts
+    environment:
+      DEPARTMENT_ENDPOINT_SIM_PORT: 4104
+      WEBHOOK_HMAC_SECRET: parikshahub-local-dept-webhook-hmac-secret-2026
+    ports:
+      - "4104:4104"
+
+  identity-application:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        ENTRYPOINT_SCRIPT: services/identity-application/src/index.ts
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://pariksha:pariksha_local_pass@postgres:5432/parikshahub?schema=public
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: parikshaadmin
+      S3_SECRET_KEY: parikshaadminsecret
+      S3_BUCKET: parikshahub-artifacts
+      EXAM_OPS_SERVICE_URL: http://examination-operations:4003
+      IDENTITY_PORT: 4001
+    ports:
+      - "4001:4001"
+
+  payments:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        ENTRYPOINT_SCRIPT: services/payments/src/index.ts
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://pariksha:pariksha_local_pass@postgres:5432/parikshahub?schema=public
+      REDIS_URL: redis://redis:6379
+      IDENTITY_SERVICE_URL: http://identity-application:4001
+      PAYMENTS_SERVICE_URL: http://payments:4002
+      PAYMENT_GATEWAY_SIM_URL: http://sim-payment-gateway:4101
+      PAYMENTS_PORT: 4002
+    ports:
+      - "4002:4002"
+
+  examination-operations:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        ENTRYPOINT_SCRIPT: services/examination-operations/src/index.ts
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://pariksha:pariksha_local_pass@postgres:5432/parikshahub?schema=public
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: parikshaadmin
+      S3_SECRET_KEY: parikshaadminsecret
+      S3_BUCKET: parikshahub-artifacts
+      IDENTITY_SERVICE_URL: http://identity-application:4001
+      EXAM_OPS_PORT: 4003
+    ports:
+      - "4003:4003"
+
+  assessment-results:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        ENTRYPOINT_SCRIPT: services/assessment-results/src/index.ts
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://pariksha:pariksha_local_pass@postgres:5432/parikshahub?schema=public
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: parikshaadmin
+      S3_SECRET_KEY: parikshaadminsecret
+      S3_BUCKET: parikshahub-artifacts
+      IDENTITY_SERVICE_URL: http://identity-application:4001
+      EXAM_OPS_SERVICE_URL: http://examination-operations:4003
+      PAYMENTS_SERVICE_URL: http://payments:4002
+      ASSESSMENT_PORT: 4004
+    ports:
+      - "4004:4004"
+
+  notifications:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        ENTRYPOINT_SCRIPT: services/notifications/src/index.ts
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://pariksha:pariksha_local_pass@postgres:5432/parikshahub?schema=public
+      REDIS_URL: redis://redis:6379
+      IDENTITY_SERVICE_URL: http://identity-application:4001
+      NOTIFICATIONS_PORT: 4005
+    ports:
+      - "4005:4005"
+
+  outbox-publisher:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        ENTRYPOINT_SCRIPT: workers/outbox-publisher/src/index.ts
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://pariksha:pariksha_local_pass@postgres:5432/parikshahub?schema=public
+      REDIS_URL: redis://redis:6379
+
+  admit-card-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        ENTRYPOINT_SCRIPT: workers/admit-card-worker/src/index.ts
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://pariksha:pariksha_local_pass@postgres:5432/parikshahub?schema=public
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: parikshaadmin
+      S3_SECRET_KEY: parikshaadminsecret
+      S3_BUCKET: parikshahub-artifacts
+      IDENTITY_SERVICE_URL: http://identity-application:4001
+
+  scoring-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        ENTRYPOINT_SCRIPT: workers/scoring-worker/src/index.ts
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://pariksha:pariksha_local_pass@postgres:5432/parikshahub?schema=public
+      REDIS_URL: redis://redis:6379
+      IDENTITY_SERVICE_URL: http://identity-application:4001
+      EXAM_OPS_SERVICE_URL: http://examination-operations:4003
+
+  notification-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.service
+      args:
+        ENTRYPOINT_SCRIPT: workers/notification-worker/src/index.ts
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://pariksha:pariksha_local_pass@postgres:5432/parikshahub?schema=public
+      REDIS_URL: redis://redis:6379
+      IDENTITY_SERVICE_URL: http://identity-application:4001
+      NOTIFICATIONS_SERVICE_URL: http://notifications:4005
+      SMS_WHATSAPP_SIM_URL: http://sim-sms-whatsapp:4103
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_IDENTITY_URL: http://localhost:4001
+      VITE_PAYMENTS_URL: http://localhost:4002
+      VITE_EXAM_OPS_URL: http://localhost:4003
+      VITE_ASSESSMENT_URL: http://localhost:4004
+      VITE_NOTIFICATIONS_URL: http://localhost:4005

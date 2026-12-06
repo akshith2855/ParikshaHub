@@ -1,0 +1,29 @@
+FROM node:22-alpine AS base
+WORKDIR /app
+
+COPY package.json package-lock.json* tsconfig.base.json ./
+COPY packages/contracts/package.json packages/contracts/
+COPY packages/event-schemas/package.json packages/event-schemas/
+COPY packages/database/package.json packages/database/
+COPY services/identity-application/package.json services/identity-application/
+COPY services/payments/package.json services/payments/
+COPY services/examination-operations/package.json services/examination-operations/
+COPY services/assessment-results/package.json services/assessment-results/
+COPY services/notifications/package.json services/notifications/
+COPY workers/outbox-publisher/package.json workers/outbox-publisher/
+COPY workers/admit-card-worker/package.json workers/admit-card-worker/
+COPY workers/scoring-worker/package.json workers/scoring-worker/
+COPY workers/notification-worker/package.json workers/notification-worker/
+COPY simulators/payment-gateway/package.json simulators/payment-gateway/
+COPY simulators/scanning-hub/package.json simulators/scanning-hub/
+COPY simulators/sms-whatsapp/package.json simulators/sms-whatsapp/
+COPY simulators/department-endpoint/package.json simulators/department-endpoint/
+COPY apps/web/package.json apps/web/
+
+RUN npm install
+COPY . .
+RUN npm run db:generate
+
+ARG ENTRYPOINT_SCRIPT
+ENV ENTRYPOINT_SCRIPT=$ENTRYPOINT_SCRIPT
+CMD ["sh", "-c", "npx tsx $ENTRYPOINT_SCRIPT"]

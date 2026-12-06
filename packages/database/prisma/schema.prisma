@@ -1,0 +1,934 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["multiSchema"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["identity", "payments", "exam_ops", "assessment", "results", "notifications", "infra"]
+}
+
+// ============================================================================
+// SCHEMA: identity (Owned by services/identity-application)
+// ============================================================================
+
+enum Role {
+  CANDIDATE
+  BOARD_ADMIN
+  EXAM_OFFICER
+  FINANCE_OFFICER
+  DEPARTMENT_USER
+
+  @@schema("identity")
+}
+
+enum ApplicationStatus {
+  DRAFT
+  SUBMITTED
+  PAYMENT_PENDING
+  PAYMENT_CONFIRMED
+  FEE_WAIVED
+  SEAT_ALLOCATED
+  ADMIT_CARD_READY
+  CANCELLED
+
+  @@schema("identity")
+}
+
+enum FeeWaiverStatus {
+  PENDING
+  APPROVED
+  REJECTED
+
+  @@schema("identity")
+}
+
+model User {
+  id             String            @id @default(cuid())
+  email          String            @unique
+  passwordHash   String
+  role           Role              @default(CANDIDATE)
+  departmentCode String?
+  isActive       Boolean           @default(true)
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  profile        CandidateProfile?
+
+  @@map("users")
+  @@schema("identity")
+}
+
+model CandidateProfile {
+  id                   String           @id @default(cuid())
+  userId               String           @unique
+  user                 User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fullName             String
+  dateOfBirth          DateTime         @db.Date
+  phone                String
+  category             String           @default("GENERAL")
+  address              String
+  departmentPreference String           @default("DEPT_REVENUE")
+  isSynthetic          Boolean          @default(true)
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+  photos               CandidatePhoto[]
+  application          Application?
+
+  @@map("candidate_profiles")
+  @@schema("identity")
+}
+
+model CandidatePhoto {
+  id          String           @id @default(cuid())
+  candidateId String
+  candidate   CandidateProfile @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  s3Key       String
+  sha256      String
+  contentType String
+  sizeBytes   Int
+  version     Int              @default(1)
+  isActive    Boolean          @default(true)
+  uploadedAt  DateTime         @default(now())
+
+  @@index([candidateId, isActive])
+  @@map("candidate_photos")
+  @@schema("identity")
+}
+
+model Application {
+  id                String                    @id @default(cuid())
+  applicationNumber String                    @unique
+  candidateId       String                    @unique
+  candidate         CandidateProfile          @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  status            ApplicationStatus         @default(DRAFT)
+  feeWaiverEligible Boolean                   @default(false)
+  feeAmountPaise    Int                       @default(50000)
+  submittedAt       DateTime?
+  createdAt         DateTime                  @default(now())
+  updatedAt         DateTime                  @updatedAt
+  version           Int                       @default(1)
+  preferences       ApplicationPreference[]
+  accessibility     AccessibilityRequirement?
+  feeWaiver         FeeWaiver?
+
+  @@index([status, submittedAt])
+  @@map("applications")
+  @@schema("identity")
+}
+
+model ApplicationPreference {
+  id            String      @id @default(cuid())
+  applicationId String
+  application   Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  rank          Int
+  districtCode  String
+  districtName  String
+
+  @@unique([applicationId, rank])
+  @@map("application_preferences")
+  @@schema("identity")
+}
+
+model AccessibilityRequirement {
+  id                 String      @id @default(cuid())
+  applicationId      String      @unique
+  application        Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  requiresWheelchair Boolean     @default(false)
+  requiresScribe     Boolean     @default(false)
+  requiresGroundFloor Boolean    @default(false)
+  notes              String?
+
+  @@map("accessibility_requirements")
+  @@schema("identity")
+}
+
+model FeeWaiver {
+  id            String          @id @default(cuid())
+  applicationId String          @unique
+  application   Application     @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  reason        String
+  status        FeeWaiverStatus @default(APPROVED)
+  approvedBy    String?
+  approvedAt    DateTime?
+
+  @@map("fee_waivers")
+  @@schema("identity")
+}
+
+// ============================================================================
+// SCHEMA: payments (Owned by services/payments)
+// ============================================================================
+
+enum PaymentPurpose {
+  EXAM_FEE
+  OBJECTION_FEE
+
+  @@schema("payments")
+}
+
+enum PaymentStatus {
+  INITIATED
+  PENDING
+  SUCCEEDED
+  FAILED
+  TIMED_OUT
+  REFUNDED
+
+  @@schema("payments")
+}
+
+enum RefundStatus {
+  INITIATED
+  SUCCEEDED
+  FAILED
+
+  @@schema("payments")
+}
+
+model Payment {
+  id              String                  @id @default(cuid())
+  idempotencyKey  String                  @unique
+  applicationId   String
+  candidateId     String
+  purpose         PaymentPurpose
+  referenceId     String
+  amountPaise     Int
+  currency        String                  @default("INR")
+  status          PaymentStatus           @default(INITIATED)
+  gatewayOrderId  String?                 @unique
+  gatewayTxnId    String?
+  failureReason   String?
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+  version         Int                     @default(1)
+  callbacks       PaymentCallback[]
+  reconciliations PaymentReconciliation[]
+  refunds         Refund[]
+  ledgerEntries   FinancialTransaction[]
+
+  @@index([applicationId, purpose, status])
+  @@index([referenceId, purpose])
+  @@map("payments")
+  @@schema("payments")
+}
+
+model PaymentCallback {
+  id              String   @id @default(cuid())
+  paymentId       String
+  payment         Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  callbackEventId String   @unique
+  gatewayTxnId    String?
+  status          String
+  rawPayload      Json
+  signatureValid  Boolean  @default(true)
+  receivedAt      DateTime @default(now())
+  processedAt     DateTime @default(now())
+
+  @@index([paymentId])
+  @@map("payment_callbacks")
+  @@schema("payments")
+}
+
+model PaymentReconciliation {
+  id                 String   @id @default(cuid())
+  paymentId          String
+  payment            Payment  @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  gatewayStatus      String
+  localStatusBefore  String
+  localStatusAfter   String
+  disagreed          Boolean
+  actionTaken        String
+  reconciledAt       DateTime @default(now())
+
+  @@index([paymentId])
+  @@map("payment_reconciliations")
+  @@schema("payments")
+}
+
+model Refund {
+  id              String                 @id @default(cuid())
+  paymentId       String
+  payment         Payment                @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  objectionId     String                 @unique
+  idempotencyKey  String                 @unique
+  amountPaise     Int
+  status          RefundStatus           @default(INITIATED)
+  gatewayRefundId String?
+  reason          String
+  createdAt       DateTime               @default(now())
+  completedAt     DateTime?
+  ledgerEntries   FinancialTransaction[]
+
+  @@map("refunds")
+  @@schema("payments")
+}
+
+model FinancialTransaction {
+  id          String   @id @default(cuid())
+  paymentId   String?
+  payment     Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  refundId    String?
+  refund      Refund?  @relation(fields: [refundId], references: [id], onDelete: SetNull)
+  entryType   String
+  amountPaise Int
+  referenceId String
+  recordedAt  DateTime @default(now())
+
+  @@index([referenceId])
+  @@map("financial_transactions")
+  @@schema("payments")
+}
+
+// ============================================================================
+// SCHEMA: exam_ops (Owned by services/examination-operations)
+// ============================================================================
+
+enum CentreStatus {
+  ACTIVE
+  CANCELLED
+
+  @@schema("exam_ops")
+}
+
+enum AllocationStatus {
+  ACTIVE
+  CANCELLED
+  REALLOCATED
+
+  @@schema("exam_ops")
+}
+
+enum AdmitCardStatus {
+  PENDING
+  GENERATING
+  READY
+  FAILED
+  INVALIDATED
+
+  @@schema("exam_ops")
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  LATE_PRESENT
+
+  @@schema("exam_ops")
+}
+
+model District {
+  id    String @id @default(cuid())
+  code  String @unique
+  name  String
+  state String @default("Maharashtra")
+
+  @@map("districts")
+  @@schema("exam_ops")
+}
+
+model ExaminationCentre {
+  id                  String        @id @default(cuid())
+  code                String        @unique
+  name                String
+  districtCode        String
+  address             String
+  hasWheelchairAccess Boolean       @default(true)
+  hasGroundFloor      Boolean       @default(true)
+  status              CentreStatus  @default(ACTIVE)
+  createdAt           DateTime      @default(now())
+  shifts              CentreShift[]
+
+  @@index([districtCode, status])
+  @@map("examination_centres")
+  @@schema("exam_ops")
+}
+
+model CentreShift {
+  id             String            @id @default(cuid())
+  centreId       String
+  centre         ExaminationCentre @relation(fields: [centreId], references: [id], onDelete: Cascade)
+  shiftCode      String
+  examDate       DateTime          @db.Date
+  startTime      String
+  endTime        String
+  capacity       Int
+  allocatedCount Int               @default(0)
+  status         CentreStatus      @default(ACTIVE)
+  allocations    SeatAllocation[]
+
+  @@unique([centreId, shiftCode])
+  @@map("centre_shifts")
+  @@schema("exam_ops")
+}
+
+model AllocationRun {
+  id               String           @id @default(cuid())
+  seed             String
+  status           String           @default("COMPLETED")
+  totalApplicants  Int
+  allocatedCount   Int
+  unallocatedCount Int
+  triggeredBy      String
+  startedAt        DateTime         @default(now())
+  completedAt      DateTime?
+  allocations      SeatAllocation[]
+
+  @@map("allocation_runs")
+  @@schema("exam_ops")
+}
+
+model SeatAllocation {
+  id                String           @id @default(cuid())
+  applicationId     String
+  candidateId       String
+  runId             String
+  run               AllocationRun    @relation(fields: [runId], references: [id], onDelete: Cascade)
+  centreId          String
+  shiftId           String
+  shift             CentreShift      @relation(fields: [shiftId], references: [id], onDelete: Cascade)
+  seatNumber        Int
+  preferenceMatched Int
+  status            AllocationStatus @default(ACTIVE)
+  allocatedAt       DateTime         @default(now())
+  cancelledAt       DateTime?
+  version           Int              @default(1)
+
+  @@index([applicationId, status])
+  @@index([shiftId, status])
+  @@map("seat_allocations")
+  @@schema("exam_ops")
+}
+
+model AdmitCard {
+  id               String             @id @default(cuid())
+  applicationId    String             @unique
+  candidateId      String
+  allocationId     String
+  activeVersion    Int                @default(1)
+  qrToken          String             @unique
+  status           AdmitCardStatus    @default(PENDING)
+  downloadCount    Int                @default(0)
+  lastDownloadedAt DateTime?
+  updatedAt        DateTime           @updatedAt
+  versions         AdmitCardVersion[]
+
+  @@map("admit_cards")
+  @@schema("exam_ops")
+}
+
+model AdmitCardVersion {
+  id                String    @id @default(cuid())
+  admitCardId       String
+  admitCard         AdmitCard @relation(fields: [admitCardId], references: [id], onDelete: Cascade)
+  version           Int
+  s3Key             String?
+  sha256            String?
+  qrToken           String    @unique
+  photoVersion      Int       @default(1)
+  shiftId           String
+  isValid           Boolean   @default(true)
+  invalidatedReason String?
+  generatedAt       DateTime  @default(now())
+
+  @@unique([admitCardId, version])
+  @@map("admit_card_versions")
+  @@schema("exam_ops")
+}
+
+model AttendanceRecord {
+  id            String           @id @default(cuid())
+  applicationId String           @unique
+  shiftId       String
+  centreId      String
+  status        AttendanceStatus
+  markedBy      String
+  markedAt      DateTime         @default(now())
+  syncedAt      DateTime         @default(now())
+
+  @@index([shiftId, status])
+  @@map("attendance_records")
+  @@schema("exam_ops")
+}
+
+// ============================================================================
+// SCHEMA: assessment (Owned by services/assessment-results)
+// ============================================================================
+
+model ScanningHub {
+  id           String      @id @default(cuid())
+  code         String      @unique
+  name         String
+  districtCode String
+  batches      ScanBatch[]
+
+  @@map("scanning_hubs")
+  @@schema("assessment")
+}
+
+model ScanBatch {
+  id            String       @id @default(cuid())
+  batchKey      String       @unique
+  hubId         String
+  hub           ScanningHub  @relation(fields: [hubId], references: [id], onDelete: Cascade)
+  shiftId       String
+  totalExpected Int          @default(0)
+  uploadedCount Int          @default(0)
+  validCount    Int          @default(0)
+  corruptCount  Int          @default(0)
+  status        String       @default("UPLOADING")
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  images        SheetImage[]
+
+  @@map("scan_batches")
+  @@schema("assessment")
+}
+
+model SheetImage {
+  id                String       @id @default(cuid())
+  batchId           String
+  batch             ScanBatch    @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  logicalSheetKey   String       @unique
+  applicationNumber String
+  s3Key             String
+  sha256            String
+  fileSizeBytes     Int
+  chunkCount        Int          @default(1)
+  chunksReceived    Int          @default(1)
+  isCorrupt         Boolean      @default(false)
+  corruptReason     String?
+  status            String       @default("VALID")
+  uploadedAt        DateTime     @default(now())
+  answerSheet       AnswerSheet?
+
+  @@index([batchId, status])
+  @@map("sheet_images")
+  @@schema("assessment")
+}
+
+model AnswerSheet {
+  id                  String              @id @default(cuid())
+  applicationId       String              @unique
+  applicationNumber   String              @unique
+  shiftId             String
+  sheetImageId        String              @unique
+  sheetImage          SheetImage          @relation(fields: [sheetImageId], references: [id], onDelete: Cascade)
+  extractedResponses  Json
+  unreadableQuestions Json                @default("[]")
+  needsManualReview   Boolean             @default(false)
+  reviewStatus        String              @default("NOT_NEEDED")
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+  reviews             AnswerSheetReview[]
+  scores              SheetScore[]
+
+  @@index([shiftId, needsManualReview])
+  @@map("answer_sheets")
+  @@schema("assessment")
+}
+
+model AnswerSheetReview {
+  id                 String      @id @default(cuid())
+  answerSheetId      String
+  answerSheet        AnswerSheet @relation(fields: [answerSheetId], references: [id], onDelete: Cascade)
+  reviewerId         String
+  correctedResponses Json
+  notes              String
+  resolvedAt         DateTime    @default(now())
+
+  @@map("answer_sheet_reviews")
+  @@schema("assessment")
+}
+
+model AnswerKey {
+  id            String             @id @default(cuid())
+  examCode      String
+  shiftCode     String
+  activeVersion Int                @default(1)
+  createdAt     DateTime           @default(now())
+  versions      AnswerKeyVersion[]
+
+  @@unique([examCode, shiftCode])
+  @@map("answer_keys")
+  @@schema("assessment")
+}
+
+model AnswerKeyVersion {
+  id            String       @id @default(cuid())
+  answerKeyId   String
+  answerKey     AnswerKey    @relation(fields: [answerKeyId], references: [id], onDelete: Cascade)
+  version       Int
+  isProvisional Boolean      @default(true)
+  isFinal       Boolean      @default(false)
+  questions     Json
+  createdBy     String
+  createdAt     DateTime     @default(now())
+  objections    Objection[]
+  scoringRuns   ScoringRun[]
+  scores        SheetScore[]
+
+  @@unique([answerKeyId, version])
+  @@map("answer_key_versions")
+  @@schema("assessment")
+}
+
+model Objection {
+  id                 String           @id @default(cuid())
+  applicationId      String
+  candidateId        String
+  answerKeyVersionId String
+  answerKeyVersion   AnswerKeyVersion @relation(fields: [answerKeyVersionId], references: [id], onDelete: Cascade)
+  questionNumber     Int
+  claimedOption      String
+  rationale          String
+  feePaymentId       String?
+  status             String           @default("PENDING_PAYMENT")
+  reviewedBy         String?
+  reviewNotes        String?
+  createdAt          DateTime         @default(now())
+  reviewedAt         DateTime?
+
+  @@unique([applicationId, answerKeyVersionId, questionNumber])
+  @@index([status])
+  @@map("objections")
+  @@schema("assessment")
+}
+
+model NormalisationVersion {
+  id                 String       @id @default(cuid())
+  version            Int          @unique
+  formulaDescription String
+  shiftStats         Json
+  overallMean        Decimal      @db.Decimal(10, 4)
+  overallStdDev      Decimal      @db.Decimal(10, 4)
+  createdAt          DateTime     @default(now())
+  scoringRuns        ScoringRun[]
+  scores             SheetScore[]
+
+  @@map("normalisation_versions")
+  @@schema("assessment")
+}
+
+model ScoringRun {
+  id                     String               @id @default(cuid())
+  idempotencyKey         String               @unique
+  answerKeyVersionId     String
+  answerKeyVersion       AnswerKeyVersion     @relation(fields: [answerKeyVersionId], references: [id])
+  normalisationVersionId String
+  normalisationVersion   NormalisationVersion @relation(fields: [normalisationVersionId], references: [id])
+  status                 String               @default("RUNNING")
+  totalSheets            Int                  @default(0)
+  scoredSheets           Int                  @default(0)
+  errorMessage           String?
+  startedAt              DateTime             @default(now())
+  completedAt            DateTime?
+  scores                 SheetScore[]
+
+  @@map("scoring_runs")
+  @@schema("assessment")
+}
+
+model SheetScore {
+  id                     String               @id @default(cuid())
+  scoringRunId           String
+  scoringRun             ScoringRun           @relation(fields: [scoringRunId], references: [id], onDelete: Cascade)
+  answerSheetId          String
+  answerSheet            AnswerSheet          @relation(fields: [answerSheetId], references: [id], onDelete: Cascade)
+  applicationId          String
+  shiftId                String
+  sheetImageId           String
+  answerKeyVersionId     String
+  answerKeyVersion       AnswerKeyVersion     @relation(fields: [answerKeyVersionId], references: [id])
+  normalisationVersionId String
+  normalisationVersion   NormalisationVersion @relation(fields: [normalisationVersionId], references: [id])
+  correctCount           Int
+  wrongCount             Int
+  blankCount             Int
+  droppedAwardedCount    Int
+  rawMarks               Decimal              @db.Decimal(8, 2)
+  normalisedMarks        Decimal              @db.Decimal(8, 2)
+  scoredAt               DateTime             @default(now())
+
+  @@unique([scoringRunId, answerSheetId])
+  @@index([applicationId, scoringRunId])
+  @@map("sheet_scores")
+  @@schema("assessment")
+}
+
+// ============================================================================
+// SCHEMA: results (Read model owned by services/assessment-results)
+// ============================================================================
+
+model ResultPublication {
+  id                     String               @id @default(cuid())
+  revisionNumber         Int                  @unique
+  scoringRunId           String
+  answerKeyVersionId     String
+  normalisationVersionId String
+  announcedAt            DateTime
+  publishedAt            DateTime?
+  isActive               Boolean              @default(false)
+  status                 String               @default("SCHEDULED")
+  publishedBy            String
+  createdAt              DateTime             @default(now())
+  meritList              MeritList?
+  entries                MeritListEntry[]
+  selections             DepartmentSelection[]
+
+  @@index([isActive, status])
+  @@map("result_publications")
+  @@schema("results")
+}
+
+model ResultRevision {
+  id                     String   @id @default(cuid())
+  revisionNumber         Int      @unique
+  previousRevisionNumber Int?
+  reason                 String
+  affectedCandidatesCount Int     @default(0)
+  affectedDepartments    Json     @default("[]")
+  createdBy              String
+  createdAt              DateTime @default(now())
+
+  @@map("result_revisions")
+  @@schema("results")
+}
+
+model MeritList {
+  id              String            @id @default(cuid())
+  publicationId   String            @unique
+  publication     ResultPublication @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  revisionNumber  Int
+  totalCandidates Int
+  generatedAt     DateTime          @default(now())
+  entries         MeritListEntry[]
+
+  @@map("merit_lists")
+  @@schema("results")
+}
+
+model MeritListEntry {
+  id                   String            @id @default(cuid())
+  meritListId          String
+  meritList            MeritList         @relation(fields: [meritListId], references: [id], onDelete: Cascade)
+  publicationId        String
+  publication          ResultPublication @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  revisionNumber       Int
+  rank                 Int
+  applicationId        String
+  applicationNumber    String
+  candidateName        String
+  dateOfBirth          DateTime          @db.Date
+  shiftId              String
+  rawMarks             Decimal           @db.Decimal(8, 2)
+  normalisedMarks      Decimal           @db.Decimal(8, 2)
+  wrongCount           Int
+  correctCount         Int
+  sheetImageId         String
+  answerKeyVersion     Int
+  normalisationVersion Int
+  departmentAllocated  String?
+  isActive             Boolean           @default(true)
+
+  @@unique([publicationId, applicationId])
+  @@unique([publicationId, rank])
+  @@index([applicationNumber, isActive])
+  @@index([applicationId, isActive])
+  @@map("merit_list_entries")
+  @@schema("results")
+}
+
+model DepartmentSelection {
+  id                String            @id @default(cuid())
+  publicationId     String
+  publication       ResultPublication @relation(fields: [publicationId], references: [id], onDelete: Cascade)
+  revisionNumber    Int
+  departmentCode    String
+  applicationId     String
+  applicationNumber String
+  candidateName     String
+  rank              Int
+  normalisedMarks   Decimal           @db.Decimal(8, 2)
+  status            String            @default("ACTIVE")
+  createdAt         DateTime          @default(now())
+
+  @@index([departmentCode, status, revisionNumber])
+  @@map("department_selections")
+  @@schema("results")
+}
+
+// ============================================================================
+// SCHEMA: notifications (Owned by services/notifications)
+// ============================================================================
+
+model Notification {
+  id            String                @id @default(cuid())
+  logicalKey    String                @unique
+  candidateId   String
+  applicationId String
+  eventType     String
+  payload       Json
+  status        String                @default("PENDING")
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+  attempts      NotificationAttempt[]
+
+  @@index([candidateId, status])
+  @@map("notifications")
+  @@schema("notifications")
+}
+
+model NotificationAttempt {
+  id                String       @id @default(cuid())
+  notificationId    String
+  notification      Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  channel           String
+  dedupKey          String       @unique
+  attemptNumber     Int          @default(1)
+  providerMessageId String?      @unique
+  status            String       @default("QUEUED")
+  errorMessage      String?
+  dispatchedAt      DateTime     @default(now())
+
+  @@index([notificationId, channel])
+  @@map("notification_attempts")
+  @@schema("notifications")
+}
+
+model DeliveryReceipt {
+  id                String   @id @default(cuid())
+  providerMessageId String   @unique
+  channel           String
+  status            String
+  rawPayload        Json
+  receivedAt        DateTime @default(now())
+
+  @@map("delivery_receipts")
+  @@schema("notifications")
+}
+
+model DepartmentWebhook {
+  id             String            @id @default(cuid())
+  departmentCode String            @unique
+  endpointUrl    String
+  hmacSecret     String
+  isActive       Boolean           @default(true)
+  createdAt      DateTime          @default(now())
+  deliveries     WebhookDelivery[]
+
+  @@map("department_webhooks")
+  @@schema("notifications")
+}
+
+model WebhookDelivery {
+  id             String            @id @default(cuid())
+  webhookId      String
+  webhook        DepartmentWebhook @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+  eventId        String
+  eventType      String
+  eventVersion   Int               @default(1)
+  idempotencyKey String            @unique
+  payload        Json
+  signature      String
+  attemptCount   Int               @default(0)
+  status         String            @default("PENDING")
+  lastHttpStatus Int?
+  lastError      String?
+  nextRetryAt    DateTime?
+  deliveredAt    DateTime?
+  createdAt      DateTime          @default(now())
+
+  @@index([status, nextRetryAt])
+  @@map("webhook_deliveries")
+  @@schema("notifications")
+}
+
+// ============================================================================
+// SCHEMA: infra (Outbox, Inbox, Audit, Jobs, Dead Letters)
+// ============================================================================
+
+model OutboxEvent {
+  id             String    @id @default(cuid())
+  eventId        String    @unique
+  aggregateType  String
+  aggregateId    String
+  eventType      String
+  eventVersion   Int       @default(1)
+  correlationId  String
+  idempotencyKey String
+  payload        Json
+  status         String    @default("PENDING")
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now())
+  createdAt      DateTime  @default(now())
+  dispatchedAt   DateTime?
+  lastError      String?
+
+  @@index([status, nextAttemptAt])
+  @@map("outbox_events")
+  @@schema("infra")
+}
+
+model ProcessedEvent {
+  id              String   @id @default(cuid())
+  consumerService String
+  eventId         String
+  processedAt     DateTime @default(now())
+
+  @@unique([consumerService, eventId])
+  @@map("processed_events")
+  @@schema("infra")
+}
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  service       String
+  actorId       String
+  actorRole     String
+  action        String
+  resourceType  String
+  resourceId    String
+  correlationId String
+  details       Json     @default("{}")
+  createdAt     DateTime @default(now())
+
+  @@index([service, createdAt])
+  @@index([resourceType, resourceId])
+  @@map("audit_logs")
+  @@schema("infra")
+}
+
+model JobRecord {
+  id          String    @id @default(cuid())
+  queueName   String
+  jobId       String
+  jobType     String
+  status      String
+  payload     Json
+  attempts    Int       @default(0)
+  error       String?
+  startedAt   DateTime?
+  completedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@unique([queueName, jobId])
+  @@map("job_records")
+  @@schema("infra")
+}
+
+model DeadLetterRecord {
+  id         String   @id @default(cuid())
+  sourceType String
+  sourceId   String
+  eventType  String
+  payload    Json
+  error      String
+  attempts   Int      @default(0)
+  resolved   Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  @@index([resolved, sourceType])
+  @@map("dead_letter_records")
+  @@schema("infra")
+}

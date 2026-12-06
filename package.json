@@ -1,0 +1,48 @@
+{
+  "name": "parikshahub",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ParikshaHub — Event-driven Recruitment Examination Lifecycle Platform (Algohire Assessment)",
+  "workspaces": [
+    "packages/*",
+    "services/*",
+    "workers/*",
+    "simulators/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "tsc -b packages services workers simulators",
+    "db:generate": "npm --workspace=@parikshahub/database run generate",
+    "db:migrate": "npm --workspace=@parikshahub/database run migrate:deploy",
+    "db:migrate:dev": "npm --workspace=@parikshahub/database run migrate:dev",
+    "db:push": "npm --workspace=@parikshahub/database run push",
+    "db:seed": "npm --workspace=@parikshahub/database run seed",
+    "db:reset": "npm --workspace=@parikshahub/database run reset",
+    "dev:local": "bash scripts/start-local.sh",
+    "stop:local": "bash scripts/stop-local.sh",
+    "test": "vitest run tests/unit tests/property",
+    "test:unit": "vitest run tests/unit",
+    "test:property": "vitest run tests/property",
+    "test:integration": "vitest run tests/integration",
+    "test:all": "vitest run",
+    "scenarios": "tsx tests/scenarios/runner.ts",
+    "scenario": "tsx tests/scenarios/runner.ts",
+    "loadtest": "tsx load-tests/run-load-test.ts",
+    "verify:gate": "tsx scripts/verify-invariants.ts"
+  },
+  "devDependencies": {
+    "@types/autocannon": "^7.12.7",
+    "@types/node": "^22.9.0",
+    "@types/supertest": "^6.0.2",
+    "autocannon": "^8.0.0",
+    "fast-check": "^3.22.0",
+    "supertest": "^7.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.5"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5"
+  }
+}

@@ -1,0 +1,13 @@
+export const ROLES = {
+  CANDIDATE: 'CANDIDATE',
+  BOARD_ADMIN: 'BOARD_ADMIN',
+  EXAM_OFFICER: 'EXAM_OFFICER',
+  FINANCE_OFFICER: 'FINANCE_OFFICER',
+  DEPARTMENT_USER: 'DEPARTMENT_USER',
+} as const;
+
+export type Role = (typeof ROLES)[keyof typeof ROLES];
+
+export const EXAM_FEE_PAISE = 50000; // ₹500
+export const OBJECTION_FEE_PAISE = 10000; // ₹100
+export const TOTAL_QUESTIONS = 150;

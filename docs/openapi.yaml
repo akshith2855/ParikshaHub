@@ -1,0 +1,196 @@
+openapi: 3.0.3
+info:
+  title: ParikshaHub Examination Lifecycle API
+  version: 1.0.0
+  description: >
+    Modular REST API across five independently runnable microservices:
+    Identity & Application (:4001), Payments (:4002), Examination Operations (:4003),
+    Assessment & Results (:4004), and Notifications (:4005).
+servers:
+  - url: http://127.0.0.1:4001
+    description: Identity and Application Service
+  - url: http://127.0.0.1:4002
+    description: Payments Service
+  - url: http://127.0.0.1:4003
+    description: Examination Operations Service
+  - url: http://127.0.0.1:4004
+    description: Assessment and Results Service
+  - url: http://127.0.0.1:4005
+    description: Notifications Service
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    Error:
+      type: object
+      properties:
+        code: { type: string }
+        message: { type: string }
+        correlationId: { type: string }
+paths:
+  /api/auth/register:
+    post:
+      summary: Register synthetic candidate account (Identity :4001)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, fullName, dateOfBirth, phone, address]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+                fullName: { type: string }
+                dateOfBirth: { type: string, format: date }
+                phone: { type: string }
+                category: { type: string, enum: [GENERAL, OBC, SC, ST, EWS] }
+                address: { type: string }
+                departmentPreference: { type: string, enum: [DEPT_REVENUE, DEPT_EDUCATION, DEPT_HEALTH] }
+      responses:
+        '201': { description: Registered and JWT issued }
+        '409': { description: Email already exists }
+  /api/auth/login:
+    post:
+      summary: Authenticate any role and issue JWT (Identity :4001)
+      responses:
+        '200': { description: JWT token and user summary }
+  /api/applications:
+    post:
+      summary: Create or update draft application with 3 district preferences & accessibility (Identity :4001)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201': { description: Draft application saved }
+  /api/applications/submit:
+    post:
+      summary: Submit application and enqueue ApplicationSubmitted outbox event (Identity :4001)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Application submitted }
+  /api/candidates/photo:
+    post:
+      summary: Upload candidate photo to S3 and request priority admit-card regen if allocated (Identity :4001)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201': { description: Photo stored in S3 }
+  /api/payments/initiate:
+    post:
+      summary: Initiate ₹500 exam fee or ₹100 objection fee payment with Idempotency-Key (Payments :4002)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          schema: { type: string }
+      responses:
+        '201': { description: Payment initiated }
+        '202': { description: Gateway timed out; reconciliation required }
+        '409': { description: Already paid (duplicate charge prevented) }
+  /api/payments/callback:
+    post:
+      summary: Idempotent gateway callback with signature verification and status reconciliation (Payments :4002)
+      responses:
+        '200': { description: Callback acknowledged }
+  /api/payments/{id}/reconcile:
+    post:
+      summary: Query gateway authoritative order status and reconcile timed-out payment (Payments :4002)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Reconciled payment }
+  /api/payments/refunds:
+    post:
+      summary: Issue exactly-once ₹100 refund for upheld objection (Payments :4002, FINANCE_OFFICER/BOARD_ADMIN)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201': { description: Refund issued }
+  /api/allocations/run:
+    post:
+      summary: Execute deterministic allocation run with seed (Exam-Ops :4003, BOARD_ADMIN)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201': { description: Allocation run completed }
+  /api/centres/{centreId}/cancel:
+    post:
+      summary: Cancel centre and selectively reallocate affected candidates (Exam-Ops :4003, BOARD_ADMIN)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: centreId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Affected candidates reallocated, unaffected preserved }
+  /api/admit-cards/generate-bulk:
+    post:
+      summary: Enqueue bulk admit card generation on admit-card-bulk queue (Exam-Ops :4003, BOARD_ADMIN)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '202': { description: Bulk jobs queued }
+  /api/admit-cards/verify/{qrToken}:
+    get:
+      summary: Privacy-preserving QR verification; invalidated/superseded tokens return valid=false (Exam-Ops :4003)
+      parameters:
+        - in: path
+          name: qrToken
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Verification status without PII }
+  /api/scanning/batches/{batchId}/upload:
+    post:
+      summary: Upload chunked/resumable OMR batch with duplicate & corrupt isolation (Assessment :4004)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: batchId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Batch status and per-sheet ingestion summary }
+  /api/answer-keys/{answerKeyId}/revise:
+    post:
+      summary: Create immutable answer key version and trigger automatic re-scoring (Assessment :4004, BOARD_ADMIN)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: answerKeyId
+          required: true
+          schema: { type: string }
+      responses:
+        '201': { description: New immutable key version and scoring run created }
+  /api/scoring/runs:
+    post:
+      summary: Trigger idempotent scoring & normalisation run (Assessment :4004, BOARD_ADMIN)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '202': { description: Scoring run queued }
+  /api/results/publish:
+    post:
+      summary: Validate pre-publication gates and atomically publish immutable merit-list snapshot (Assessment :4004, BOARD_ADMIN)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201': { description: Result snapshot published and cached in Redis }
+  /api/results/lookup:
+    get:
+      summary: Public result lookup from Redis cache / results read model with publication time gate (Assessment :4004)
+      parameters:
+        - in: query
+          name: applicationNumber
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Result entry with mark traceability }
+        '403': { description: Results not yet accessible before announcedAt }
+  /api/webhooks/reconcile:
+    post:
+      summary: Requeue failed/dead-lettered department webhooks after endpoint recovery (Notifications :4005)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Requeued deliveries count }

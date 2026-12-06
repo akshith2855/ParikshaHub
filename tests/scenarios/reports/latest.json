@@ -1,0 +1,230 @@
+{
+  "runAt": "2026-12-06T11:34:00.689Z",
+  "results": [
+    {
+      "id": 1,
+      "priority": "P1",
+      "name": "Payment timeout followed by duplicate success callbacks",
+      "durationMs": 600,
+      "faultInjected": "Gateway 504 timeout + duplicate callbacks + concurrent second payment attempt",
+      "invariantsChecked": [
+        "Invariant 1 (No applicant charged >1 time)",
+        "Idempotent callback deduplication"
+      ],
+      "status": "PASS",
+      "details": "Payment cmxbrjf5b001d6730jejenxc1 reconciled cleanly; 1 CHARGE entry recorded; duplicate charge rejected (409)."
+    },
+    {
+      "id": 2,
+      "priority": "P1",
+      "name": "Deterministic allocation without overbooking",
+      "durationMs": 404,
+      "faultInjected": "Tight centre capacities + wheelchair accessibility constraint",
+      "invariantsChecked": [
+        "Invariant 2 (No overbooking)",
+        "Invariant 3 (1 active seat per candidate, deterministic)"
+      ],
+      "status": "PASS",
+      "details": "Allocated 10 candidates deterministically; accessibility respected; 0 shifts overbooked."
+    },
+    {
+      "id": 3,
+      "priority": "P2",
+      "name": "Centre cancellation and selective reallocation",
+      "durationMs": 398,
+      "faultInjected": "Sudden cancellation of CENTRE_PUNE_01 post-allocation",
+      "invariantsChecked": [
+        "Invariant 2 (No overbooking)",
+        "Invariant 3 (Selective relocation, unaffected preserved)"
+      ],
+      "status": "PASS",
+      "details": "Cancelled CENTRE_PUNE_01 (1 affected); 1 reallocated; 9 unaffected preserved."
+    },
+    {
+      "id": 4,
+      "priority": "P1",
+      "name": "Admit-card worker killed halfway and safely resumed",
+      "durationMs": 4255,
+      "faultInjected": "SIGKILL admit-card-worker halfway (1/10 READY)",
+      "invariantsChecked": [
+        "BullMQ stalled-job recovery",
+        "Idempotent S3 PDF generation"
+      ],
+      "status": "PASS",
+      "details": "Killed worker at 1/10 READY; restarted worker recovered all remaining jobs -> 10/10 READY."
+    },
+    {
+      "id": 5,
+      "priority": "P2",
+      "name": "Priority admit-card regeneration",
+      "durationMs": 2183,
+      "faultInjected": "Photo update post-admit-card issuance triggering priority queue regeneration",
+      "invariantsChecked": [
+        "Invariant 8 (Replaced admit card QR invalid everywhere)"
+      ],
+      "status": "PASS",
+      "details": "Regenerated v2 card on priority queue; v1 QR (QR-cmxbrjj8900i2dkoxiorobopt-V1-ddedfe8d) rejected, v2 QR verified valid."
+    },
+    {
+      "id": 6,
+      "priority": "P3",
+      "name": "Concurrent admit-card status/downloads",
+      "durationMs": 751,
+      "faultInjected": "10 concurrent admit card PDF download requests",
+      "invariantsChecked": [
+        "Atomic download counter & consistent S3 streaming"
+      ],
+      "status": "PASS",
+      "details": "10/10 concurrent PDF downloads returned valid PDF bytes; downloadCount=10."
+    },
+    {
+      "id": 7,
+      "priority": "P1",
+      "name": "Interrupted scan upload and duplicate batch",
+      "durationMs": 403,
+      "faultInjected": "Upload interrupted at 2/4 sheets, then full 4/4 batch re-uploaded",
+      "invariantsChecked": [
+        "Invariant 4 (No sheet lost or duplicated across repeated uploads)"
+      ],
+      "status": "PASS",
+      "details": "Resumed batch cleanly; 2 duplicates skipped by logicalSheetKey; 4 unique answer sheets stored."
+    },
+    {
+      "id": 8,
+      "priority": "P3",
+      "name": "Manual review of unreadable sheets",
+      "durationMs": 946,
+      "faultInjected": "2 UNREADABLE OMR questions blocking publication until manual officer resolution",
+      "invariantsChecked": [
+        "Mandatory manual review pre-publication gate"
+      ],
+      "status": "PASS",
+      "details": "Publication blocked (PENDING_MANUAL_REVIEWS), then succeeded after Exam Officer resolved Q1 & Q2."
+    },
+    {
+      "id": 9,
+      "priority": "P2",
+      "name": "12,000 objections and exactly-once refunds",
+      "durationMs": 2644,
+      "faultInjected": "10 concurrent API refund calls + 12,000 bulk objection refunds with duplicate replay",
+      "invariantsChecked": [
+        "Invariant 1 (Upheld objection refunded exactly once)"
+      ],
+      "status": "PASS",
+      "details": "10 concurrent API calls -> 1 refund; 12,000 bulk objection refunds duplicated -> exactly 12,000 refunds."
+    },
+    {
+      "id": 10,
+      "priority": "P1",
+      "name": "Revised answer key triggers complete, consistent re-scoring",
+      "durationMs": 828,
+      "faultInjected": "Answer key revised mid-lifecycle (v1 -> v2 final with dropped Q1 & multi-correct Q2)",
+      "invariantsChecked": [
+        "Invariant 5 (Every mark traces to sheetImage, keyVersion, normVersion)",
+        "Immutable key versions"
+      ],
+      "status": "PASS",
+      "details": "Key v2 triggered outbox re-scoring run cmxbrjowb00ibkhp0jseknxge; v1 preserved; 5/5 scores updated cleanly."
+    },
+    {
+      "id": 11,
+      "priority": "P2",
+      "name": "Worker crash during re-scoring",
+      "durationMs": 3912,
+      "faultInjected": "SIGKILL scoring-worker mid-scoring run",
+      "invariantsChecked": [
+        "Idempotent SheetScore upserts",
+        "Zero duplicate scores after crash recovery"
+      ],
+      "status": "PASS",
+      "details": "Killed scoring-worker mid-run; restarted worker completed run with exactly 5/5 SheetScore rows."
+    },
+    {
+      "id": 12,
+      "priority": "P2",
+      "name": "Atomic result publication and independent read model",
+      "durationMs": 2278,
+      "faultInjected": "Pre-announcement clock check + scoring worker stopped post-publication",
+      "invariantsChecked": [
+        "Invariant 6 (Time gate enforced + scoring-independent read model)"
+      ],
+      "status": "PASS",
+      "details": "403 before announcedAt; 200 HIT from Redis/results read model even with scoring worker offline."
+    },
+    {
+      "id": 13,
+      "priority": "P2",
+      "name": "SMS drops and notification recovery",
+      "durationMs": 2603,
+      "faultInjected": "100% silent SMS drops configured on SMS simulator",
+      "invariantsChecked": [
+        "Invariant 9 (Every candidate >=1 successful channel, 0 same-channel duplicates)"
+      ],
+      "status": "PASS",
+      "details": "All 3 SMS silently dropped -> WhatsApp failover delivered 3/3 notifications with 0 duplicates."
+    },
+    {
+      "id": 14,
+      "priority": "P2",
+      "name": "Post-publication correction and department recovery",
+      "durationMs": 3707,
+      "faultInjected": "DEPT_REVENUE webhook endpoint outage during Result Revision v2",
+      "invariantsChecked": [
+        "Invariant 7 (Immutable numbered revisions with reason)",
+        "HMAC webhook outage recovery"
+      ],
+      "status": "PASS",
+      "details": "Revision v2 preserved v1; DEPT_REVENUE outage retried/DLQ and delivered after recovery + reconcile."
+    },
+    {
+      "id": 15,
+      "priority": "P3",
+      "name": "Late attendance and absent-sheet detection",
+      "durationMs": 1595,
+      "faultInjected": "Candidate initially marked ABSENT despite sheet upload, then LATE_PRESENT",
+      "invariantsChecked": [
+        "Absent candidates excluded from scoring",
+        "Late attendance recovery"
+      ],
+      "status": "PASS",
+      "details": "Absent candidate skipped in run 1 (1/2 scored); after LATE_PRESENT update, run 2 scored 2/2."
+    },
+    {
+      "id": 16,
+      "priority": "P2",
+      "name": "Corrupt image isolation",
+      "durationMs": 388,
+      "faultInjected": "1 corrupt truncated image mixed into 3-sheet scan batch",
+      "invariantsChecked": [
+        "Corrupt image isolation",
+        "Valid sheets unblocked"
+      ],
+      "status": "PASS",
+      "details": "Batch isolated 1 CORRUPT sheet (INVALID_IMAGE_HEADER) while ingesting 2/2 valid sheets."
+    },
+    {
+      "id": 17,
+      "priority": "P3",
+      "name": "Event version compatibility",
+      "durationMs": 237,
+      "faultInjected": "Mixed v1/v2 event payloads + unsupported v99 payload",
+      "invariantsChecked": [
+        "Schema version compatibility & strict validation"
+      ],
+      "status": "PASS",
+      "details": "v1 and v2 ApplicationSubmitted payloads validated & upcasted; v99 safely rejected."
+    },
+    {
+      "id": 18,
+      "priority": "P3",
+      "name": "Merit-list reconstruction",
+      "durationMs": 2255,
+      "faultInjected": "Independent merit-list reconstruction from raw SheetScore + tie-breakers",
+      "invariantsChecked": [
+        "Deterministic ranking & merit-list consistency"
+      ],
+      "status": "PASS",
+      "details": "Reconstructed 4-entry merit list matched persisted results.merit_list_entries rank-for-rank."
+    }
+  ]
+}

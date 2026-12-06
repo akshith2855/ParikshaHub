@@ -1,0 +1,160 @@
+%% ParikshaHub Architecture & Sequence Diagrams (All 9 Required Flows)
+
+%% 1. High-Level System Architecture
+flowchart TB
+  Web["Web Portal (React + Vite :5173)"]
+  subgraph Services["Independent Microservices"]
+    IdSvc["identity-application (:4001)"]
+    PaySvc["payments (:4002)"]
+    ExamSvc["examination-operations (:4003)"]
+    AssessSvc["assessment-results (:4004)"]
+    NotifSvc["notifications (:4005)"]
+  end
+  subgraph Data["State & Queues"]
+    PG[("PostgreSQL (7 Schemas)")]
+    Redis[("Redis + BullMQ")]
+    S3[("Object Store (MinIO / s3-local :9000)")]
+  end
+  subgraph Workers["Independent Workers"]
+    OutboxW["outbox-publisher"]
+    AdmitW["admit-card-worker (priority + bulk)"]
+    ScoreW["scoring-worker"]
+    NotifW["notification-worker"]
+  end
+  subgraph Sims["Failure-Injectable Simulators"]
+    PaySim["payment-gateway-sim (:4101)"]
+    ScanSim["scanning-hub-sim (:4102)"]
+    SmsSim["sms-whatsapp-sim (:4103)"]
+    DeptSim["department-endpoint-sim (:4104)"]
+  end
+
+  Web --> IdSvc & PaySvc & ExamSvc & AssessSvc & NotifSvc
+  IdSvc & PaySvc & ExamSvc & AssessSvc & NotifSvc --> PG
+  IdSvc & ExamSvc & AssessSvc --> S3
+  AssessSvc & NotifSvc --> Redis
+  OutboxW --> PG
+  OutboxW --> Redis
+  Redis --> AdmitW & ScoreW & NotifW
+  AdmitW --> PG & S3 & IdSvc
+  ScoreW --> PG & IdSvc & ExamSvc
+  NotifW --> PG & SmsSim & DeptSim
+  PaySvc --> PaySim
+  ScanSim --> AssessSvc
+
+%% 2. Service Communication
+flowchart LR
+  Id["identity-application"] -- "Outbox: ApplicationSubmitted (v2)" --> Outbox["outbox-publisher"]
+  Pay["payments"] -- "Outbox: PaymentConfirmed / RefundIssued" --> Outbox
+  Exam["examination-operations"] -- "Outbox: SeatAllocated / AdmitCardRequested / CentreCancelled" --> Outbox
+  Assess["assessment-results"] -- "Outbox: SheetUploaded / AnswerKeyRevised / ScoringRequested / ResultPublished / ResultRevised" --> Outbox
+  Outbox -- "BullMQ: admit-card-priority / admit-card-bulk" --> AdmitW["admit-card-worker"]
+  Outbox -- "BullMQ: scoring-runs" --> ScoreW["scoring-worker"]
+  Outbox -- "BullMQ: domain-events" --> NotifW["notification-worker"]
+  Pay -- "HTTP internal token: verify/status" --> Id
+  Exam -- "HTTP internal token: candidates/attendance" --> Id
+  Assess -- "HTTP internal token: refund trigger" --> Pay
+
+%% 3. Payment Sequence (Timeout + Reconcile + Duplicate Callbacks)
+sequenceDiagram
+  actor Candidate
+  participant PaySvc as payments (:4002)
+  participant DB as PostgreSQL (payments + infra)
+  participant GW as payment-gateway-sim (:4101)
+
+  Candidate->>PaySvc: POST /api/payments/initiate (Idempotency-Key)
+  PaySvc->>DB: Check idempotencyKey & active SUCCEEDED payment
+  PaySvc->>GW: POST /orders
+  alt Gateway 504 Timeout
+    GW-->>PaySvc: 504 GATEWAY_TIMEOUT (gatewayOrderId)
+    PaySvc->>DB: Update payment status = TIMED_OUT
+    Candidate->>PaySvc: POST /api/payments/:id/reconcile
+    PaySvc->>GW: GET /orders/:gatewayOrderId
+    GW-->>PaySvc: status = SUCCEEDED
+    PaySvc->>DB: Tx: SUCCEEDED + CHARGE ledger + Outbox PaymentConfirmed
+  else Duplicate or Disagreed Callbacks
+    GW->>PaySvc: POST /api/payments/callback (cbEventId)
+    PaySvc->>DB: Deduplicate on callbackEventId (@unique)
+    PaySvc->>GW: GET /orders/:gatewayOrderId (status check)
+    PaySvc->>DB: Tx: SUCCEEDED (partial unique index prevents double charge)
+  end
+
+%% 4. Centre Allocation
+flowchart TD
+  Start["POST /api/allocations/run (seed)"] --> Fetch["Fetch paid/waived apps via identity API"]
+  Fetch --> Filter["Exclude already-allocated apps"]
+  Filter --> Sort["Sort applicants: submittedAt ASC, applicationId ASC"]
+  Sort --> LoopRanks["For preference rank = 1, 2, 3"]
+  LoopRanks --> Match["Find ACTIVE shift in district matching wheelchair & ground-floor constraints with remaining > 0"]
+  Match --> Assign["Assign deterministic seatNumber, increment allocatedCount (DB CHECK <= capacity)"]
+  Assign --> Outbox["Insert SeatAllocated into infra.outbox_events"]
+
+%% 5. Admit Card Generation
+sequenceDiagram
+  participant ExamSvc as examination-operations (:4003)
+  participant Outbox as outbox-publisher
+  participant Q as BullMQ (priority vs bulk)
+  participant Worker as admit-card-worker
+  participant S3 as Object Store (:9000)
+
+  ExamSvc->>Outbox: Tx: AdmitCard + Version + Outbox AdmitCardRequested
+  Outbox->>Q: Route PRIORITY -> admit-card-priority, BULK -> admit-card-bulk
+  Q->>Worker: Deliver job (lockDuration=5s, stalledInterval=2s)
+  Worker->>S3: Upload rendered PDF with QR code
+  Worker->>ExamSvc: Tx: ProcessIdempotently + mark AdmitCard READY
+
+%% 6. Scanning to Scoring
+flowchart LR
+  Hub["scanning-hub-sim (:4102)"] -->|"Batch / chunked upload"| Assess["assessment-results (:4004)"]
+  Assess -->|"Validate PNG header, JSON OMR, SHA-256"| Check{"Valid?"}
+  Check -->|"No"| Isolate["Mark SheetImage CORRUPT (isolated)"]
+  Check -->|"Yes"| Store["Upload to S3 + Upsert AnswerSheet (unique logicalSheetKey)"]
+  Store --> Outbox["Outbox: SheetUploaded"]
+  Assess -->|"POST /api/scoring/runs"| ScoreQ["BullMQ: scoring-runs"]
+  ScoreQ --> ScoreW["scoring-worker"]
+  ScoreW -->|"Filter ABSENT, score 150 Qs, normalise, upsert SheetScore"| PG[("PostgreSQL")]
+
+%% 7. Revised Answer Key & Re-scoring
+sequenceDiagram
+  actor Admin
+  participant Assess as assessment-results (:4004)
+  participant DB as PostgreSQL (assessment + infra)
+  participant Outbox as outbox-publisher
+  participant ScoreW as scoring-worker
+
+  Admin->>Assess: POST /api/answer-keys/:id/revise (markFinal: true)
+  Assess->>DB: Tx: Create immutable AnswerKeyVersion v(N+1) + NormalisationVersion + ScoringRun + Outbox AnswerKeyRevised & ScoringRequested
+  Outbox->>ScoreW: Enqueue ScoringRequested
+  ScoreW->>DB: Fetch non-absent AnswerSheets & Key v(N+1)
+  ScoreW->>DB: Idempotent upsert SheetScore (scoringRunId, answerSheetId) + mark ScoringRun COMPLETED
+
+%% 8. Result Publication & Read Model
+flowchart TD
+  Pub["POST /api/results/publish"] --> Gates{"Pre-publication Gates: Scoring COMPLETED? Key Final? 0 Pending Manual Reviews?"}
+  Gates -->|"Fail"| Reject["400 Reject Publication"]
+  Gates -->|"Pass"| Tx["Single DB Tx: Deactivate prior ResultPublication, insert immutable ResultPublication + MeritList + MeritListEntry + DepartmentSelection + Outbox ResultPublished/Revised"]
+  Tx --> Cache["Populate Redis results:active:* cache"]
+  Lookup["GET /api/results/lookup?applicationNumber=..."] --> Clock{"InjectableClock >= announcedAt?"}
+  Clock -->|"No"| Block["403 RESULTS_NOT_YET_AVAILABLE"]
+  Clock -->|"Yes"| Read["Serve from Redis cache (HIT) or results read model (MISS)"]
+
+%% 9. Notification & Department Webhook
+sequenceDiagram
+  participant NotifW as notification-worker
+  participant SmsSim as sms-whatsapp-sim (:4103)
+  participant NotifSvc as notifications (:4005)
+  participant DeptSim as department-endpoint-sim (:4104)
+
+  NotifW->>NotifW: Inbox dedup (consumerService, eventId)
+  NotifW->>SmsSim: POST /sms/send (dedupKey=id:SMS)
+  alt SMS Delivered
+    SmsSim->>NotifSvc: POST /api/notifications/receipts (DELIVERED)
+  else 2% Silent SMS Drop
+    NotifW->>SmsSim: Delayed failover -> POST /whatsapp/send (dedupKey=id:WHATSAPP)
+    SmsSim->>NotifSvc: POST /api/notifications/receipts (DELIVERED)
+  end
+  NotifW->>DeptSim: POST /webhooks/:dept (X-Pariksha-Signature HMAC-SHA256)
+  alt Dept Endpoint Down
+    DeptSim-->>NotifW: 503 Unavailable -> Retry backoff -> DeadLetterRecord
+    Admin->>NotifSvc: POST /api/webhooks/reconcile
+    NotifSvc->>NotifW: Requeue delivery -> 200 OK
+  end
